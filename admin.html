@@ -171,7 +171,7 @@
     <div class="bsd">בס"ד</div>
     <div class="logo-mark"><img src="logo0.png" alt="ניגון הלב"></div>
     <div class="page-title">שליחת חוזה הצטרפות</div>
-    <div class="page-sub">לחצי על התוכנית הרצויה — הקובץ יורד ווואטסאפ ייפתח</div>
+    <div class="page-sub">לחצי על התוכנית הרצויה — יישלח ישירות לוואטסאפ</div>
   </div>
 
   <div class="cards">
@@ -219,41 +219,40 @@
     status.innerHTML = msg || '';
   }
 
+  async function buildContainer(type) {
+    const res = await fetch(contractFiles[type]);
+    if (!res.ok) throw new Error('לא ניתן לטעון את קובץ החוזה');
+    const html = await res.text();
+
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(html, 'text/html');
+
+    doc.querySelectorAll('img').forEach(img => {
+      const src = img.getAttribute('src');
+      if (src && !src.startsWith('http') && !src.startsWith('data:')) {
+        img.src = window.location.origin + '/' + src;
+      }
+    });
+
+    const pageEl = doc.querySelector('.page') || doc.body;
+    const container = document.createElement('div');
+    container.style.cssText = 'position:fixed;left:-9999px;top:0;width:720px;background:#fff;font-family:Heebo,sans-serif;';
+    doc.querySelectorAll('style').forEach(s => container.appendChild(s.cloneNode(true)));
+    const inner = document.createElement('div');
+    inner.innerHTML = pageEl.outerHTML;
+    container.appendChild(inner);
+    document.body.appendChild(container);
+    return container;
+  }
+
   async function sendContract(type) {
     setCardState(type, 'loading', 'מייצר PDF... <span class="spinner"></span>');
 
     try {
-      const res = await fetch(contractFiles[type]);
-      if (!res.ok) throw new Error('לא ניתן לטעון את קובץ החוזה');
-      const html = await res.text();
-
-      const parser = new DOMParser();
-      const doc = parser.parseFromString(html, 'text/html');
-
-      // Fix image paths to be absolute
-      doc.querySelectorAll('img').forEach(img => {
-        const src = img.getAttribute('src');
-        if (src && !src.startsWith('http') && !src.startsWith('data:')) {
-          img.src = window.location.origin + '/' + src;
-        }
-      });
-
-      const pageEl = doc.querySelector('.page') || doc.body;
-
-      const container = document.createElement('div');
-      container.style.cssText = 'position:fixed;left:-9999px;top:0;width:720px;background:#fff;font-family:Heebo,sans-serif;';
-      // Inject styles from contract
-      doc.querySelectorAll('style').forEach(s => {
-        container.appendChild(s.cloneNode(true));
-      });
-      const inner = document.createElement('div');
-      inner.innerHTML = pageEl.outerHTML;
-      container.appendChild(inner);
-      document.body.appendChild(container);
-
+      const container = await buildContainer(type);
       const filename = contractNames[type] + '.pdf';
 
-      await html2pdf()
+      const pdfBlob = await html2pdf()
         .set({
           margin: 0,
           filename: filename,
@@ -262,23 +261,44 @@
           jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' }
         })
         .from(container)
-        .save();
+        .output('blob');
 
       document.body.removeChild(container);
 
-      setCardState(type, 'done', '✓ הקובץ הורד');
-      showToast('✓ הקובץ הורד — פותח וואטסאפ... מצרפי את הקובץ לשיחה');
+      const pdfFile = new File([pdfBlob], filename, { type: 'application/pdf' });
 
-      // Open WhatsApp Web — secretary picks the contact herself
-      setTimeout(() => {
-        window.open('https://web.whatsapp.com', '_blank');
-        // Reset card after a moment
-        setTimeout(() => setCardState(type, '', ''), 4000);
-      }, 800);
+      // Mobile: use native share sheet (no download needed)
+      if (navigator.canShare && navigator.canShare({ files: [pdfFile] })) {
+        setCardState(type, 'done', '✓ מוכן לשליחה');
+        await navigator.share({
+          files: [pdfFile],
+          title: 'חוזה הצטרפות — ניגון הלב',
+          text: 'חוזה הצטרפות לתוכנית ניגון הלב'
+        });
+        setTimeout(() => setCardState(type, '', ''), 2000);
+
+      } else {
+        // Desktop fallback: download + open WhatsApp Web
+        const url = URL.createObjectURL(pdfBlob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        a.click();
+        URL.revokeObjectURL(url);
+
+        setCardState(type, 'done', '✓ הקובץ הורד');
+        showToast('✓ הקובץ הורד — פותח וואטסאפ... מצרפי את הקובץ לשיחה');
+        setTimeout(() => {
+          window.open('https://web.whatsapp.com', '_blank');
+          setTimeout(() => setCardState(type, '', ''), 4000);
+        }, 800);
+      }
 
     } catch (err) {
       setCardState(type, '', '');
-      showToast('שגיאה: ' + err.message, 5000);
+      if (err.name !== 'AbortError') {
+        showToast('שגיאה: ' + err.message, 5000);
+      }
     }
   }
 </script>
